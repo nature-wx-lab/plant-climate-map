@@ -15,15 +15,15 @@ from unittest.mock import patch
 
 from build_deployment_manifest import japan_files, place_search_files, plant_outline_files
 from verify_deployed_pages import EXPECTED_FILES as PUBLIC_FILES
-from plant_catalog import load_plant_catalog, plant_catalog_files, reference_location_files
+from plant_catalog import load_plant_catalog, origin_comparison_files, plant_catalog_files, reference_location_files
 
 
 ROOT = Path(__file__).resolve().parents[1]
 JAPAN_FILES = set(japan_files(ROOT))
 PLANT_OUTLINE_FILES = set(plant_outline_files(ROOT))
-PLANT_CATALOG_FILES = set(plant_catalog_files(ROOT)) | set(
-    reference_location_files(json.loads((ROOT / 'data/plants.json').read_text()))
-)
+PLANT_HEADER = json.loads((ROOT / 'data/plants.json').read_text())
+PLANT_CATALOG_FILES = set(plant_catalog_files(ROOT) + reference_location_files(PLANT_HEADER)
+                          + origin_comparison_files(PLANT_HEADER))
 PLACE_SEARCH_FILES = set(place_search_files(ROOT))
 CLIMATE_LAYER_KEYS = ("temperature", "precipitation", "humidity", "solar")
 CLIMATE_LAYER_PERIODS = ("annual",) + tuple(f"{month:02d}" for month in range(1, 13))
@@ -206,9 +206,10 @@ def verify_plant_chunk_loading() -> None:
 const assert=require('node:assert/strict'),fs=require('node:fs');
 const app=fs.readFileSync(process.argv[1],'utf8');
 const source=app.match(/^  async function loadPlantCatalog\([\s\S]*?^  }/m)[0];
+const labels=app.match(/^  const originComparisonLabels = new Map\([\s\S]*?^  \]\);/m)[0];
 const normalize=app.match(/^  function normalizePlantSearch\([\s\S]*?^  }/m)[0];
 const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
-const run=new AsyncFunction('fetch','state','elements','document','renderPlantResults','plantMatchesCategory','pickupById','PLANT_PICKUP_GROUPS',normalize+'\n'+source+'\nawait loadPlantCatalog();');
+const run=new AsyncFunction('fetch','state','elements','document','renderPlantResults','plantMatchesCategory','pickupById','PLANT_PICKUP_GROUPS',labels+'\n'+normalize+'\n'+source+'\nawait loadPlantCatalog();');
 const plant=id=>({id,name:id,taxonRank:'species',scientificName:id,aliases:[],category:'garden',reference:{stars:4,reason:'provisional',sourceUrl:'https://example.org/garden'},sourceUrl:'https://example.org/taxon',regionCodes:['KOR'],nativeAreas:['Korea']});
 async function check(change={}) {
  const main={schema:1,plants:[plant('first')],plantFiles:['plants-2.json'],plantCount:2,categories:[{id:'tropical',label:'Tropical'},{id:'garden',label:'Garden'}],outlineFiles:['plant-outlines.json'],regionSource:{sha256:'fixed'}};
@@ -221,6 +222,9 @@ async function check(change={}) {
   else if(url.includes('/plants-2.json?')){if(change.missing)return {ok:false,status:404};data=shard;}
   else if(url.includes('/plant-reference-locations-1.json?')){
    if(!change.locations)return {ok:false,status:404};data={schema:1,referenceLocations:change.locations};
+  }
+  else if(url.includes('/plant-origin-comparisons-1.json?')){
+   if(!change.origins)return {ok:false,status:404};data={schema:1,originComparisons:change.origins};
   }
   else if(url.includes('/plant-outlines.json?'))data={schema:1,sourceSha256:'fixed',plantKeys:{first:'KOR',second:'KOR'},outlines:{KOR:{rings:[]}}};
   else throw Error('unexpected fetch '+url);
@@ -249,6 +253,17 @@ async function check(change={}) {
  assert.equal((await check({main:{...split,referenceLocations:{first:specimen}},locations:{first:specimen}})).state.plants.length,0);
  assert.deepEqual(documented.state.plantReferenceLocations.get('retail'),point);
  assert.deepEqual(documented.state.plantReferenceLocations.get('first'),specimen);
+ const audit={originComparisonFiles:['plant-origin-comparisons-1.json']};
+ const auditedPoint={...specimen,taxon:'Accepted species'};
+ const auditedLink={targetId:'first',evidenceUrl:point.evidenceUrl};
+ const actual=await check({main:audit,origins:{first:auditedPoint,second:auditedLink}});
+ assert.deepEqual(actual.state.plantOriginComparisons.get('first'),auditedPoint);
+ assert.deepEqual(actual.state.plantOriginComparisons.get('second'),auditedLink);
+ assert.ok(actual.state.plantsById.get('first').searchText.includes('acceptedspecies'));
+ assert.equal((await check({main:audit,origins:{first:null}})).state.plantOriginComparisons.get('first'),null);
+ for (const origins of [{first:auditedLink},{first:null,second:auditedLink},{first:{...auditedPoint,longitude:181}}]) {
+  assert.equal((await check({main:audit,origins})).state.plants.length,0);
+ }
  const group={...retail,id:'group',taxonRank:'horticultural-group'};
  const groupPoint={...point,basis:'group-reference'};
  assert.deepEqual((await check({main:{referenceLocations:{group:groupPoint}},shard:{plants:[group]}})).state.plantReferenceLocations.get('group'),groupPoint);

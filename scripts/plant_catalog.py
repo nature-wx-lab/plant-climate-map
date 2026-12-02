@@ -26,6 +26,49 @@ def reference_location_files(catalog: dict) -> tuple[str, ...]:
     return tuple('data/' + name for name in names)
 
 
+def origin_comparison_files(catalog: dict) -> tuple[str, ...]:
+    names = catalog.get('originComparisonFiles', [])
+    if (not isinstance(names, list)
+            or names != [f'plant-origin-comparisons-{number}.json' for number in range(1, len(names) + 1)]):
+        raise ValueError('Invalid audited origin comparison filenames')
+    return tuple('data/' + name for name in names)
+
+
+def load_origin_comparisons(root: Path, catalog: dict, by_id: dict) -> dict:
+    comparisons = {}
+    for relative in origin_comparison_files(catalog):
+        chunk = json.loads((root / relative).read_text())
+        if not isinstance(chunk, dict):
+            raise ValueError('Invalid audited origin comparison chunk')
+        points = chunk.get('originComparisons')
+        if chunk.get('schema') != catalog['schema'] or not isinstance(points, dict) or points.keys() & comparisons.keys():
+            raise ValueError('Invalid or duplicate audited origin comparison chunk')
+        comparisons.update(points)
+    bases = {'origin-region', 'native-specimen', 'native-reference', 'group-origin'}
+
+    def source(url):
+        return isinstance(url, str) and re.fullmatch(r'https://[^\s]+', url)
+
+    for identifier, entry in comparisons.items():
+        if identifier not in by_id or (entry is not None and not isinstance(entry, dict)):
+            raise ValueError('Invalid audited origin comparison ID or entry')
+        if entry is None:
+            continue
+        if 'targetId' in entry:
+            target_id = entry['targetId']
+            target = comparisons.get(target_id) if isinstance(target_id, str) else None
+            if (target_id == identifier or not isinstance(target, dict) or 'targetId' in target
+                    or not source(entry.get('evidenceUrl'))):
+                raise ValueError('Invalid audited origin comparison target')
+        elif (entry.get('basis') not in bases
+                or any(not isinstance(entry.get(key), str) or not entry[key].strip() for key in ('taxon', 'note'))
+                or not all(source(entry.get(key)) for key in ('sourceUrl', 'evidenceUrl'))
+                or type(entry.get('latitude')) not in (int, float) or not -85 <= entry['latitude'] <= 85
+                or type(entry.get('longitude')) not in (int, float) or not -180 <= entry['longitude'] <= 180):
+            raise ValueError('Invalid audited origin comparison point')
+    return comparisons
+
+
 def load_reference_locations(root: Path, catalog: dict) -> dict:
     points = catalog.get('referenceLocations', {})
     if not isinstance(points, dict):
@@ -91,4 +134,5 @@ def load_plant_catalog(root: Path) -> dict:
         raise ValueError('Invalid documented plant reference location')
     catalog['plants'] = plants
     catalog['referenceLocations'] = points
+    catalog['originComparisons'] = load_origin_comparisons(root, catalog, by_id)
     return catalog

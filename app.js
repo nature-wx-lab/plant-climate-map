@@ -483,6 +483,7 @@
     plantVisible: false,
     plantOriginBounds: null,
     plants: [],
+    plantsById: new Map(),
     pickupPlants: [],
     plantCategoryFollowsSearch: true,
     plantResultKey: null,
@@ -491,6 +492,7 @@
     plantRepresentatives: new Map(),
     regionalPlantRepresentatives: new Map(),
     plantReferenceLocations: new Map(),
+    plantOriginComparisons: new Map(),
     selectedPlantRepresentative: null,
     placeIndex: null,
     placeMatches: [],
@@ -1459,7 +1461,7 @@
       const name = document.createElement("strong");
       name.textContent = pickup ? pickupById.get(plant.id).name : plant.name;
       const scientific = document.createElement("small");
-      scientific.textContent = plant.scientificName || "園芸品種・流通名";
+      scientific.textContent = state.plantOriginComparisons.get(plant.id)?.taxon || plant.scientificName || "園芸品種・流通名";
       const stars = document.createElement("span");
       stars.className = "plant-result-stars";
       stars.textContent = plantStars(plant);
@@ -1503,13 +1505,23 @@
     syncGlobe();
   }
 
+  const originComparisonLabels = new Map([
+    ["origin-region", "原産・成立地域の気候を比較"],
+    ["native-specimen", "野生標本の地点を比較"],
+    ["native-reference", "自生を確認した地域の気候を比較"],
+    ["group-origin", "成立地域の気候を比較"],
+  ]);
+
   function selectPlant(id) {
-    const catalogPlant = state.plants.find((candidate) => candidate.id === id);
+    const catalogPlant = state.plantsById.get(id);
     if (!catalogPlant) return;
     const pickupName = elements.plantCategory.value === "pickup" ? pickupById.get(id)?.name : null;
     const plant = pickupName ? { ...catalogPlant, name: pickupName } : catalogPlant;
     const outline = state.plantOutlines.outlines[state.plantOutlines.plantKeys[id]];
-    const related = plant.relatedPlantId && state.plants.find((candidate) => candidate.id === plant.relatedPlantId);
+    const audited = state.plantOriginComparisons.get(id);
+    const targetId = audited === undefined ? plant.relatedPlantId : audited?.targetId;
+    const related = state.plantsById.get(targetId);
+    const origin = audited && (targetId ? state.plantOriginComparisons.get(targetId) : audited);
     // A related species alone can also represent one side of a hybrid. Require
     // an explicit cultivar name under the same species before saying "cultivar of".
     const cultivarPrefix = related?.scientificName + " ";
@@ -1527,12 +1539,15 @@
     elements.selectedPlant.dataset.originKind = plant.originKind;
     elements.plantOriginInfo.hidden = false;
     elements.selectedPlantName.textContent = plant.name;
-    elements.selectedPlantScientific.textContent = plant.scientificName || "流通名で掲載";
+    elements.selectedPlantScientific.textContent = audited?.taxon || plant.scientificName || "流通名で掲載";
     const referencePlant = related || plant;
     const outlineKey = state.plantOutlines.plantKeys[referencePlant.id];
     const specimen = state.plantRepresentatives.get(referencePlant.id);
     const documented = state.plantReferenceLocations.get(id);
-    const representative = documented || specimen || state.regionalPlantRepresentatives.get(outlineKey);
+    const withheld = audited === null || (!documented && state.plantOriginComparisons.get(referencePlant.id) === null);
+    const representative = origin
+      ? { ...origin, placeLabel: `${origin.taxon}（比較地点）` }
+      : withheld ? null : documented || specimen || state.regionalPlantRepresentatives.get(outlineKey);
     state.selectedPlantRepresentative = representative;
     elements.plantRepresentative.hidden = !representative;
     const documentedLabels = {
@@ -1544,20 +1559,27 @@
       "group-origin": ["成立地域の気候を比較", "成立地域の出典", "地点を確認した資料"],
       "group-reference": ["屋外栽培地の気候を比較", "屋外栽培地の出典", "地点を確認した資料"],
     };
-    const labels = documented && documentedLabels[documented.basis];
-    elements.plantRepresentative.textContent = labels?.[0] ??
+    const labels = representative && documented && documentedLabels[documented.basis];
+    elements.plantRepresentative.textContent = origin ? originComparisonLabels.get(origin.basis) : labels?.[0] ??
       (related ? "関連種の参考地点を選択" : "代表地点を選択");
     elements.plantRepresentativeSource.hidden = !representative;
-    elements.plantRepresentativeRelationSource.hidden = !documented && (!related || !representative);
-    elements.plantRepresentativeRelationSource.textContent = labels?.[2] ?? "関連種を確認した資料";
-    if (documented) {
+    elements.plantRepresentativeRelationSource.hidden = !representative || (!origin && !documented && !related);
+    elements.plantRepresentativeRelationSource.textContent = origin
+      ? "参照する分類を確認した資料" : labels?.[2] ?? "関連種を確認した資料";
+    if (origin) {
+      elements.plantRepresentativeRelationSource.href = audited.evidenceUrl;
+    } else if (documented && representative) {
       elements.plantRepresentativeRelationSource.href = documented.evidenceUrl;
     } else if (related && representative) {
       elements.plantRepresentativeRelationSource.href = plant.relatedEvidenceUrl;
     } else {
       elements.plantRepresentativeRelationSource.removeAttribute("href");
     }
-    if (documented) {
+    if (origin) {
+      elements.plantRepresentativeNote.textContent = `${origin.taxon}の気候を参照｜${origin.note}`;
+      elements.plantRepresentativeSource.textContent = "比較地点の出典";
+      elements.plantRepresentativeSource.href = origin.sourceUrl;
+    } else if (documented && representative) {
       elements.plantRepresentativeNote.textContent = documented.note;
       elements.plantRepresentativeSource.textContent = labels[1];
       elements.plantRepresentativeSource.href = documented.sourceUrl;
@@ -1570,7 +1592,9 @@
       elements.plantRepresentativeSource.href = specimen
         ? `https://www.gbif.org/occurrence/${specimen.occurrenceKey}` : referencePlant.sourceUrl;
     } else {
-      elements.plantRepresentativeNote.textContent = "代表地点未設定。由来を確認できる資料が未登録です。";
+      elements.plantRepresentativeNote.textContent = withheld
+        ? "原産地の比較地点は見直し中です。"
+        : "代表地点未設定。由来を確認できる資料が未登録です。";
       elements.plantRepresentativeSource.removeAttribute("href");
     }
     elements.plantReferenceStars.textContent = plantStars(plant);
@@ -1578,7 +1602,7 @@
     elements.plantReferenceReason.textContent = hasCultivarName
       ? "種の原産地域の気候は参考にできます。品種固有の耐性や管理方法は販売元の栽培資料で確認してください。"
       : plant.reference.reason;
-    const kind = plant.taxonRank === "market-name" ? "園芸品種・流通名" : plant.taxonRank === "horticultural-group" ? "園芸品種群" : plant.taxonRank === "variety" ? "自然変種" : plant.taxonRank === "subspecies" ? "亜種" : plant.originKind === "cultigen" ? "栽培化した種" : plant.taxonRank === "cultivar" ? "園芸品種（原種未特定）" : "原種・種全体";
+    const kind = plant.taxonRank === "market-name" ? (audited?.taxon ? "販売資料で確認した分類" : "園芸品種・流通名") : plant.taxonRank === "horticultural-group" ? "園芸品種群" : plant.taxonRank === "variety" ? "自然変種" : plant.taxonRank === "subspecies" ? "亜種" : plant.originKind === "cultigen" ? "栽培化した種" : plant.taxonRank === "cultivar" ? "園芸品種（原種未特定）" : "原種・種全体";
     elements.plantTaxonNote.textContent = `${kind}${plant.note ? " · " + plant.note : ""}`;
     elements.plantSource.href = plant.sourceUrl;
     elements.plantSource.textContent = plant.taxonRank === "market-name" ? `販売名・品種の出典：${plant.sourceLabel}` : plant.taxonRank === "horticultural-group" ? "園芸品種群・栽培の出典：RHS" : plant.originKind === "unresolved" ? "品種名の出典：RHS" : "分布の出典：Kew";
@@ -1586,13 +1610,16 @@
     elements.plantReferenceSource.hidden = plant.reference.sourceUrl === plant.sourceUrl;
     elements.plantOriginLabel.textContent = outline
       ? `黒い太線：${plant.originKind === "cultigen" ? "栽培化した種の成立地域" : "原産地域"}の目安`
+      : audited?.taxon ? "確認済みの比較地点を表示できます"
       : plant.taxonRank === "market-name" ? "園芸品種・流通形には野生の原産地域を設定していません" : plant.taxonRank === "horticultural-group" ? "園芸品種群のため、単一の原産地域の線は表示しません" : "原種未特定のため、原産地域の線は表示しません";
     elements.plantRelatedInfo.hidden = !related;
     if (related) {
       elements.plantRelatedNote.textContent = hasCultivarName
         ? `${plant.name}は${related.name}の園芸品種です。原産地域の気候は、育てる環境を考える手がかりになります。`
-        : "販売元が示す関連種の原産地域を、育てる環境の参考にできます。";
-      elements.plantRelated.textContent = `${related.name}の原産地域を見る`;
+        : origin ? `比較地点は${origin.taxon}の気候を示します。`
+          : "販売元が示す関連種の原産地域を、育てる環境の参考にできます。";
+      const relatedHasOutline = Boolean(state.plantOutlines.plantKeys[related.id]);
+      elements.plantRelated.textContent = `${related.name}${relatedHasOutline ? "の原産地域を見る" : "の詳細を見る"}`;
       elements.plantRelated.dataset.plantId = related.id;
     }
     updatePlantOrigin();
@@ -1622,7 +1649,7 @@
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         return response.json();
       };
-      const catalogVersion = "20261125-catalog-audit-ver14";
+      const catalogVersion = "20261202-catalog-audit-ver16";
       const catalog = await fetchCatalogJSON(`./data/plants.json?v=${catalogVersion}`);
       const plantFiles = catalog.plantFiles ?? [];
       if (!Array.isArray(plantFiles) || new Set(plantFiles).size !== plantFiles.length
@@ -1652,7 +1679,25 @@
           || locationFiles.some((name, index) => name !== `plant-reference-locations-${index + 1}.json`)) {
         throw new Error("植物の参照地点ファイル名または形式が不正です");
       }
-      const locationChunks = await Promise.all(locationFiles.map((name) => fetchCatalogJSON(`./data/${name}?v=${catalogVersion}`)));
+      const originFiles = catalog.originComparisonFiles ?? [];
+      if (!Array.isArray(originFiles)
+          || originFiles.some((name, index) => name !== `plant-origin-comparisons-${index + 1}.json`)) {
+        throw new Error("原産地の比較ファイル名が不正です");
+      }
+      const [locationChunks, originChunks] = await Promise.all(
+        [locationFiles, originFiles].map((names) => Promise.all(
+          names.map((name) => fetchCatalogJSON(`./data/${name}?v=${catalogVersion}`)))));
+      const originComparisons = new Map();
+      for (const chunk of originChunks) {
+        const entries = chunk?.originComparisons;
+        if (chunk?.schema !== catalog.schema || !entries || typeof entries !== "object" || Array.isArray(entries)) {
+          throw new Error("原産地の比較ファイルの形式が不正です");
+        }
+        for (const [id, entry] of Object.entries(entries)) {
+          if (!plantsById.has(id) || originComparisons.has(id)) throw new Error("原産地の比較識別子が不正です");
+          originComparisons.set(id, entry);
+        }
+      }
       const referenceLocations = { ...inlineLocations };
       for (const chunk of locationChunks) {
         const points = chunk?.referenceLocations;
@@ -1677,6 +1722,21 @@
             || ![point.sourceUrl, point.evidenceUrl].every((url) => typeof url === "string" && /^https:\/\//.test(url)))) {
         throw new Error("植物の参照地点が不正です");
       }
+      const sourceUrl = (url) => typeof url === "string" && /^https:\/\/\S+$/.test(url);
+      for (const [id, entry] of originComparisons) {
+        if (entry === null) continue;
+        if (!entry || typeof entry !== "object" || !sourceUrl(entry.evidenceUrl)) throw new Error("原産地の比較根拠が不正です");
+        if ("targetId" in entry) {
+          const target = originComparisons.get(entry.targetId);
+          if (entry.targetId === id || !target || "targetId" in target) throw new Error("参照する分類の識別子が不正です");
+        } else if (!originComparisonLabels.has(entry.basis)
+            || ![entry.taxon, entry.note].every((value) => typeof value === "string" && value.trim())
+            || !sourceUrl(entry.sourceUrl)
+            || !Number.isFinite(entry.latitude) || Math.abs(entry.latitude) > 85
+            || !Number.isFinite(entry.longitude) || Math.abs(entry.longitude) > 180) {
+          throw new Error("原産地の比較地点が不正です");
+        }
+      }
       for (const plant of catalog.plants) {
         if (typeof plant.id !== "string" || !plant.id || !plant.name || !Array.isArray(plant.aliases)
             || !categoryIds.has(plant.category)
@@ -1693,12 +1753,15 @@
             || (plant.relatedPlantId && (plant.relatedPlantId === plant.id
               || !plantsById.get(plant.relatedPlantId)?.regionCodes?.length
               || !/^https:\/\//.test(plant.relatedEvidenceUrl)))) throw new Error("植物の分布・参考度が不足しています");
-        plant.searchText = normalizePlantSearch([plant.name, plant.scientificName, ...plant.aliases, pickupById.get(plant.id)?.name].join(" "));
+        plant.searchText = normalizePlantSearch([plant.name, plant.scientificName, originComparisons.get(plant.id)?.taxon,
+          ...plant.aliases, pickupById.get(plant.id)?.name].join(" "));
       }
       state.plantRepresentatives = new Map(Object.entries(catalog.representativeLocations ?? {}));
       state.regionalPlantRepresentatives = new Map(Object.entries(catalog.regionalRepresentativeLocations ?? {}));
       state.plantReferenceLocations = new Map(Object.entries(referenceLocations));
+      state.plantOriginComparisons = originComparisons;
       state.plants = catalog.plants;
+      state.plantsById = plantsById;
       state.pickupPlants = catalog.categories.flatMap(({ id }) =>
         (PLANT_PICKUP_GROUPS[id] ?? []).map(([plantId]) => plantsById.get(plantId))).filter(Boolean);
       state.plantOutlines = outlines;
